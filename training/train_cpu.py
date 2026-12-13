@@ -1,4 +1,4 @@
-"""Optional CPU training and GPU input generation. Run with python -m training.train_cpu."""
+"""CPU training and GPU input generation. Run with python -m training.train_cpu."""
 from src.preprocessing import prepare, price_forms, context, VERTICALS
 from src.extractor import rich, mill, thou, marker
 import os, random, re, json, time, math, hashlib, gzip
@@ -486,44 +486,6 @@ from sklearn.svm import LinearSVC
 from sklearn.pipeline import make_pipeline
 from catboost import CatBoostClassifier
 from threadpoolctl import threadpool_limits
-
-def verify_context():
-    checks = []
-    for r in ALL:
-        spans0 = rich(r)
-        if not spans0:
-            continue
-        mentions = []
-        for i, x in enumerate(r['m']):
-            if x['side']:
-                for m in money.finditer(marker.sub('', x['text'])):
-                    v = magnitude(m[0])[0]
-                    if v > 0:
-                        mentions.append((i, v))
-        amounts = [magnitude(c[3])[0] for c in spans0]
-
-        def close(a, b):
-            return min((abs(math.log(a / b, 10) - e) for e in (-6, -3, 0, 3, 6)), default=1.0) if a * b > 0 else 1.0
-        for j, (i, a, b, s) in enumerate(spans0):
-            t = r['m'][i]['text'].casefold()
-            x = amounts[j]
-            past = [v for h, v in mentions if h < i]
-            same = any((close(x, v) < 1e-06 for v in past))
-            prev = bool(past) and close(x, past[-1]) < 1e-06
-            future = any((close(x, v) < 1e-06 for h, v in mentions if h > i))
-            eq = any((close(x, v) < 1e-06 and u != j for u, v in enumerate(amounts)))
-            older = any((close(x, v) < 1e-06 for v in amounts[:j]))
-            left = t[:a][-55:]
-            right = t[b:][:45]
-            question = '?' in right
-            at_end = len(right.strip(' .!?')) == 0
-            near = left + ' @ ' + right
-            rejected = bool(re.search('дорого|не за|не куп|не отдам|не потян|не буду|не готов|не могу|не подходит|уже куп|обошл|наш[её]л|видел|бра[лв]|предлагают|покупал|в магазине|стои[тл]|продают', near))
-            confirm = bool(re.search('это|понял|верно|правильн|сколько|так и|цена|за все|за всё|входит|действительно', near))
-            willing = bool(re.search('бюджет|заб[еи]|согла|готов|куплю|беру|возьм|максимум|потолок|на руках|рассмотр|предлож|отда[дт]|уступ|если за|хватит|потяну|отдам|вариант|край|выкуп|запла|могу|приеду|за налич', near))
-            decline = bool(re.search('не интерес|мало|отка[зж]|не готов|очень низ|смешно|не отдам|не продам|не устраив|добав|дешево|дёшево|миним|низк|никак|предложение|спасибо за|нет|торг', r['m'][i + 1]['text'].casefold())) if i + 1 < len(r['m']) and r['m'][i + 1]['side'] else False
-            checks.append([same, prev, future, eq, older, same and question, prev and question and (not willing), prev and confirm, rejected, confirm, willing, decline, at_end, question, len(t) < 10, any((x < v < x * 1.35 for v in amounts)), any((x * 0.7 < v < x for v in amounts))])
-    return np.array(checks, np.float32)
 
 def validation_pairs():
     sub = np.array([int(hashlib.sha256(json.dumps(buyer_key(r), ensure_ascii=False).encode()).hexdigest(), 16) % 3 for r in ALL])[seg]

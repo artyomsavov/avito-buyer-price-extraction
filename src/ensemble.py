@@ -1,4 +1,5 @@
 """Calibration, constrained blending, prior adjustment and the NONE decision."""
+import warnings
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import minimize
@@ -42,7 +43,9 @@ def fit_scores(raw, fold, sub, target):
     for tr, ev in splits:
         for j in range(x.shape[1]):
             clf = LogisticRegression(C=10, max_iter=400)
-            clf.fit(x[tr, j, None], target[tr].astype(int))
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message="'C' was deprecated", category=FutureWarning)
+                clf.fit(x[tr, j, None], target[tr].astype(int))
             z[ev, j] = clf.predict_proba(x[ev, j, None])[:, 1]
     lz = logits(z)
     for tr, ev in splits:
@@ -50,7 +53,7 @@ def fit_scores(raw, fold, sub, target):
         verifier[ev] = expit(lz[ev] @ weights)
     primary = (.35 * z[:, 0] + .25 * z[:, 3:5].mean(axis=1)
                + .15 * z[:, 5:7].mean(axis=1) + .25 * z[:, 7:9].mean(axis=1))
-    return primary, verifier
+    return primary, verifier, z[:, 0]
 
 
 def adjust(scores, fold, vertical, target):
@@ -89,12 +92,20 @@ def thresholds(p, owner, forms, folds, vert, truth, cuts):
     return threshold, selected
 
 
-def decide(raw, folds, sub, vert, truth, owner, target, forms):
-    x, z = fit_scores(raw, folds[owner], sub[owner], target)
+def decide(raw, folds, sub, vert, truth, owner, target, forms, diagnostics=None):
+    x, z, cpu = fit_scores(raw, folds[owner], sub[owner], target)
     main, verify = [adjust(p, folds[owner], vert[owner], target) for p in (x, z)]
     cuts = np.r_[0, np.flatnonzero(np.diff(owner)) + 1, len(owner)]
     first, selected = thresholds(main, owner, forms, folds, vert, truth, cuts)
     second, _ = thresholds(verify, owner, forms, folds, vert, truth, cuts)
+    if diagnostics is not None:
+        cpu = adjust(cpu, folds[owner], vert[owner], target)
+        for label, scores in [("CPU", cpu), ("Primary", main)]:
+            threshold, ids = thresholds(scores, owner, forms, folds, vert, truth, cuts)
+            chats = owner[ids]
+            result = np.full(len(folds), "NONE", dtype="U100")
+            result[chats] = np.where(scores[ids] >= threshold[chats], forms[ids], "NONE")
+            diagnostics[label] = result
     answer = np.full(len(folds), "NONE", dtype="U100")
     for a, b, j in zip(cuts[:-1], cuts[1:], selected):
         i = owner[j]

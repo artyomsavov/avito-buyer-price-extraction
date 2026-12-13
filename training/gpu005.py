@@ -1,5 +1,5 @@
 """RuBERT-base, two variants on two GPUs, five folds."""
-import os, sys, time, json, gzip, subprocess, traceback, zipfile, hashlib
+import os, sys, time, json, gzip
 from pathlib import Path
 os.environ.update(TOKENIZERS_PARALLELISM='false', USE_TF='0', USE_FLAX='0', HF_HUB_DISABLE_XET='1', OMP_NUM_THREADS='2', HF_HUB_DOWNLOAD_TIMEOUT='90')
 import numpy as np
@@ -9,7 +9,7 @@ T.mkdir(exist_ok=True, parents=True)
 OUT = W / 'avito_gpu005.zip'
 EPOCHS = 3
 tiny = 'cointegrated/rubert-tiny2'
-models = [tiny, 'ai-forever/ruBert-base', 'google-bert/bert-base-multilingual-cased']
+models = [tiny, 'ai-forever/ruBert-base']
 
 def read():
     root = Path(os.environ.get('AVITO_INPUT', 'runs'))
@@ -25,7 +25,7 @@ def prepare(repo, folder, meta, records):
     from huggingface_hub import snapshot_download
     from tokenizers import Tokenizer, BertWordPieceTokenizer
     from transformers import AutoModel
-    rev = 'e8ed3b0c8bbf4fb6984c3de043bf7d2f4e5969ae' if repo == tiny else '05f37a2ca9e333fd18f30cd0c96c68d274793c69' if repo == models[1] else '05f37a2ca9e333fd18f30cd0c96c68d274793c69'
+    rev = 'e8ed3b0c8bbf4fb6984c3de043bf7d2f4e5969ae' if repo == tiny else '05f37a2ca9e333fd18f30cd0c96c68d274793c69'
     path = Path(snapshot_download(repo, revision=rev, allow_patterns=['config.json', 'model.safetensors', 'vocab.txt', 'tokenizer.json'] + (['pytorch_model.bin'] if repo == models[1] else [])))
     model = AutoModel.from_pretrained(str(path), local_files_only=True, weights_only=True)
     model.save_pretrained(folder, safe_serialization=True)
@@ -198,79 +198,9 @@ def run(folder, variant, k, limit):
         np.savez_compressed(file, idx=ev, p=p, shortp=shortp, bench=json.dumps(bench), seconds=seconds, skips=skips, loss=torch.stack(losses).mean().item(), batch=limit, seed=seed)
         print(folder.name, variant, k, epoch, round(seconds), skips, flush=True)
 
-def main():
-    import torch
-    meta, records = read()
-    assert torch.cuda.device_count() >= 2, 'Select T4 x2'
-    started = time.time()
-    fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    log = {'script': fingerprint, 'torch': str(torch.__version__), 'models': {}, 'failed': [], 'done': []}
-    files = {}
-    if OUT.exists():
-        with zipfile.ZipFile(OUT) as z:
-            prev = json.loads(z.read('manifest.json'))
-            if prev['script'] != fingerprint:
-                raise ValueError('Back up the previous ZIP before changing code')
-            files = {n: z.read(n) for n in z.namelist() if n.endswith('.npz')}
-            log['done'] = prev['done']
-            log['models'] = prev['models']
-
-    def checkpoint():
-        log['elapsed'] = round(time.time() - started)
-        tmp = OUT.with_suffix('.tmp')
-        with zipfile.ZipFile(tmp, 'w') as z:
-            z.writestr('manifest.json', json.dumps(log, indent=2))
-            for n, b in files.items():
-                z.writestr(n, b)
-        tmp.replace(OUT)
-        print('Saved', len(files), 'predictions in', OUT, log['elapsed'], 's', flush=True)
-    for name, repos, limit in [('base', models[1:2], 24)]:
-        folder = T / name
-        folder.mkdir(exist_ok=True)
-        if all((f'{name}_{v}_{k}' in log['done'] for v in range(2) for k in range(5))):
-            continue
-        ready = False
-        for repo in repos:
-            if name in log['models'] and log['models'][name]['repo'] != repo:
-                continue
-            try:
-                print('Preparing', repo, flush=True)
-                rev = prepare(repo, folder, meta, records)
-                info = dict(repo=repo, revision=rev)
-                assert name not in log['models'] or log['models'][name] == info
-                log['models'][name] = info
-                ready = True
-                break
-            except Exception as e:
-                traceback.print_exc()
-                log['failed'].append([repo, type(e).__name__])
-        if not ready:
-            checkpoint()
-            continue
-
-        def launch(v, k, bs):
-            print('Starting', name, v, k, bs, flush=True)
-            return subprocess.Popen([sys.executable, __file__, str(folder), str(v), str(k), str(bs)], env=dict(os.environ, CUDA_VISIBLE_DEVICES=str(v)))
-        for k in range(5):
-            jobs = {v: launch(v, k, limit) for v in (0, 1) if f'{name}_{v}_{k}' not in log['done']}
-            for v, job in jobs.items():
-                key = f'{name}_{v}_{k}'
-                if job.wait() != 0 and launch(v, k, limit // 2).wait() != 0:
-                    log['failed'].append([key, 'worker'])
-                    checkpoint()
-                    continue
-                for e in range(1, 4):
-                    fn = f'v{v}_f{k}_e{e}.npz'
-                    files[name + '/' + fn] = (folder / fn).read_bytes()
-                log['done'].append(key)
-                checkpoint()
-            if len(log['failed']) >= 2 and all(([f'{name}_{v}_{k}', 'worker'] in log['failed'] for v in (0, 1))):
-                break
-    print('Completed', len(log['done']), '/ 10; errors:', log['failed'], flush=True)
-    if not files:
-        raise RuntimeError('No predictions, check the training log')
-if __name__ == '__main__':
+if __name__ == "__main__":
     if len(sys.argv) > 1:
         run(Path(sys.argv[1]), *map(int, sys.argv[2:]))
     else:
-        main()
+        from training.gpu_runner import launch
+        launch(Path(__file__), OUT, T / "base", read, prepare, models[1], 24)

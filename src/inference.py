@@ -37,7 +37,42 @@ def export(rows, y, test, output):
     writer.writerows(result)
     raw = buf.getvalue().encode("utf-8")
     Path(output).write_bytes(raw)
-    print(output, len(result), hashlib.sha256(raw).hexdigest())
+    validate_csv(rows, test, output, y)
+
+
+REFERENCE = "7d8c9142ff62ae6c666410394e34c2a5ec3f208d78acef2afec0400d38fdd234"
+
+
+def validate_csv(rows, test, output, predictions=None):
+    raw = Path(output).read_bytes()
+    reader = csv.reader(io.StringIO(raw.decode("utf-8"), newline=""))
+    assert next(reader) == ["chat_id", "target_price"]
+    expected = {rows[i]["chat_id"]: i for i in np.flatnonzero(test)}
+    seen = set()
+    for chat_id, price in reader:
+        assert chat_id in expected and chat_id not in seen and price.strip()
+        i = expected[chat_id]
+        assert price == "NONE" or any(price in text for text in rows[i]["b"])
+        if predictions is not None:
+            assert price == predictions[i]
+        seen.add(chat_id)
+    assert seen == set(expected) and len(seen) == 3349
+    digest = hashlib.sha256(raw).hexdigest()
+    print(output, len(seen), digest, "matches submission:", digest == REFERENCE)
+    return digest
+
+
+def postprocess(rows, spans, forms, vert, owner, y, selected, cuts, main):
+    y = y.copy()
+    ctx = context(rows, spans)
+    for a, b, j in zip(cuts[:-1], cuts[1:], selected):
+        i = owner[j]
+        if VERTICALS[vert[i]] == "Services":
+            confirmed = re.search(r"\b(запишите|записывайте|подтверждаю|забронируйте|записываюсь)\b",
+                                  norm(" ".join(rows[i]["b"])))
+            y[i], _ = refine(confirmed, forms, ctx, j, a, b, y[i], main[j])
+    final = np.array([fix(r["b"], str(price)) for r, price in zip(rows, y)])
+    return final
 
 
 def run(data="data", scores="artifacts/scores.npz", output="answer.csv"):
@@ -48,14 +83,7 @@ def run(data="data", scores="artifacts/scores.npz", output="answer.csv"):
     assert raw.shape == (len(forms), 13) and np.isfinite(raw).all()
     with threadpool_limits(limits=1):
         y, selected, cuts, main = decide(raw, folds, sub, vert, truth, owner, target, forms)
-    ctx = context(rows, spans)
-    for a, b, j in zip(cuts[:-1], cuts[1:], selected):
-        i = owner[j]
-        if VERTICALS[vert[i]] == "Services":
-            confirmed = re.search(r"\b(запишите|записывайте|подтверждаю|забронируйте|записываюсь)\b",
-                                  norm(" ".join(rows[i]["b"])))
-            y[i], _ = refine(confirmed, forms, ctx, j, a, b, y[i], main[j])
-    final = np.array([fix(r["b"], str(price)) for r, price in zip(rows, y)])
+    final = postprocess(rows, spans, forms, vert, owner, y, selected, cuts, main)
     metrics = {}
     for label, mask in [("OOF", folds >= 0), ("Validation", folds == -1)]:
         metrics[label] = evaluate(final, truth, vert, mask)
