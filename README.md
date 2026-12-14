@@ -121,15 +121,24 @@ CPU-модели включают Logistic Regression, LinearSVC, CatBoost, list
 
 Основная метрика — Macro-F1 по четырём вертикалям с точным совпадением текстового представления цены.
 
-Для каждой вертикали:
+Для каждой вертикали рассчитываются Precision и Recall.
 
-$$
-F_1 = \frac{2C}{P + T}
-$$
+```math
+\mathrm{Precision} = \frac{C}{P}, \qquad
+\mathrm{Recall} = \frac{C}{T}
+```
 
-где $C$ — число точных совпадений цен, $P$ — число предсказанных цен, $T$ — число эталонных цен.
+```math
+F_1 = 2 \cdot \frac{\mathrm{Precision} \cdot \mathrm{Recall}}
+{\mathrm{Precision} + \mathrm{Recall}} = \frac{2C}{P+T}
+```
 
-Дополнительно отслеживаются Candidate Recall, качество выбора среди нескольких кандидатов и распределение ошибок по этапам.
+где:
+
+- `C` — число точных совпадений цен.
+- `P` — число диалогов с предсказанной ценой.
+- `T` — число диалогов с эталонной ценой.
+
 
 ### Validation strategy
 
